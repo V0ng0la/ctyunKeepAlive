@@ -1,0 +1,40 @@
+[Unit]
+Description=CTYun cloud desktop keep-alive client
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+ConditionPathExists=/etc/ctyun-keepalive/config.json
+ConditionPathExists=/etc/ctyun-keepalive/credentials.env
+
+[Service]
+Type=simple
+User=ctyunkeepalive
+Group=ctyunkeepalive
+WorkingDirectory=/var/lib/ctyun-keepalive
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/ctyun-keepalive/venv/bin/ctyun-keepalive run
+Restart=always
+RestartSec=10
+TimeoutStopSec=75
+
+StateDirectory=ctyun-keepalive
+StateDirectoryMode=0700
+RuntimeDirectory=ctyun-keepalive
+RuntimeDirectoryMode=0700
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/ctyun-keepalive /run/ctyun-keepalive
+MemoryHigh=256M
+MemoryMax=384M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

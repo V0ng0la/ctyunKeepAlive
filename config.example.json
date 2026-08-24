@@ -1,0 +1,7 @@
+{
+  "desktop_selection": "first",
+  "auto_wake": true,
+  "keepalive_seconds": 60,
+  "wake_max_attempts_per_hour": 6,
+  "protocol_trace": false
+}

@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+
+from ctyun_keepalive.api import (
+    CtYunApi,
+    build_signature_headers,
+    login_password_fields,
+    signature_preimage,
+)
+from ctyun_keepalive.models import ChallengeData, Desktop, LoginInfo
+
+
+def test_login_password_fields_matches_reference_vector() -> None:
+    password, sha256_password = login_password_fields("DUMMY-PASSWORD", "CCODE")
+    assert password == "e30ba0b81617eee5434a81366f0469298e2646a22520eda3b87c347a8bc3bfc6"
+    assert sha256_password == "10c918541ae57091ea1aba7e41a571f5315e50ce844610e1ac50c1b13a946b56"
+
+
+def test_signature_matches_reference_vector() -> None:
+    login = LoginInfo(secret_key="DUMMY-SECRET", user_id=101, tenant_id=202)
+    headers = build_signature_headers(login, now_ms=1_700_000_000_000)
+    assert headers == {
+        "ctg-userid": "101",
+        "ctg-tenantid": "202",
+        "ctg-timestamp": "1700000000000",
+        "ctg-requestid": "1700000000000",
+        "ctg-signaturestr": "de2a6955f5ed85be523a35de8ba26711",
+    }
+
+
+def test_signature_does_not_depend_on_http_body_or_url() -> None:
+    raw = signature_preimage(
+        timestamp="1700000000000",
+        tenant_id=202,
+        request_id="1700000000000",
+        user_id=101,
+        secret_key="DUMMY-SECRET",
+    )
+    assert raw == "6017000000000002021700000000000101103020001DUMMY-SECRET"
+    assert hashlib.md5(raw.encode()).hexdigest() == "de2a6955f5ed85be523a35de8ba26711"
+
+
+@pytest.mark.asyncio
+async def test_login_request_and_response_parsing() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["form"] = parse_qs(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "bondedDevice": True,
+                    "secretKey": "SESSION-SECRET",
+                    "userId": 101,
+                    "tenantId": 202,
+                    "userName": "Tester",
+                },
+            },
+        )
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        result = await api.login(
+            "18800000000",
+            "DUMMY-PASSWORD",
+            ChallengeData("CID", "CCODE"),
+            "ABCD",
+        )
+    finally:
+        await api.close()
+    assert seen["path"] == "/api/auth/client/login"
+    form = seen["form"]
+    assert form["password"] == [
+        "e30ba0b81617eee5434a81366f0469298e2646a22520eda3b87c347a8bc3bfc6"
+    ]
+    assert result.secret_key == "SESSION-SECRET"
+    assert result.bonded_device is True
+
+
+@pytest.mark.asyncio
+async def test_desktop_list_and_connect_parse_reference_schema() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("pageDesktop"):
+            body = json.loads(request.content)
+            assert body["sortType"] == "createTimeV1"
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "desktopList": [
+                            {
+                                "desktopId": "D1",
+                                "desktopName": "First",
+                                "desktopCode": "CODE",
+                                "useStatusText": "RUNNING",
+                            }
+                        ]
+                    },
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "desktopInfo": {
+                        "desktopId": 1,
+                        "host": "gateway.example",
+                        "port": "443",
+                        "clinkLvsOutHost": "lvs.example",
+                        "caCert": "CA",
+                        "clientCert": "CERT",
+                        "clientKey": "KEY",
+                        "token": "TOKEN",
+                        "tenantMemberAccount": "TENANT",
+                    }
+                },
+            },
+        )
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    api.login_info = LoginInfo(secret_key="S", user_id=1, tenant_id=2)
+    try:
+        desktops = await api.list_desktops()
+        info = await api.connect_desktop(desktops[0])
+    finally:
+        await api.close()
+    assert desktops == [Desktop("D1", "First", "CODE", "RUNNING", info)]
+    assert info.clink_lvs_out_host == "lvs.example"
+    assert all("ctg-signaturestr" in request.headers for request in requests)
