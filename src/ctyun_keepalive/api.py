@@ -104,15 +104,84 @@ def _get(mapping: dict[str, Any], *keys: str, default: Any = "") -> Any:
     return default
 
 
+def _deep_get(value: Any, *keys: str, default: Any = "") -> Any:
+    """Find a named field in nested response wrappers without assuming their layout."""
+    if isinstance(value, dict):
+        direct = _get(value, *keys, default=None)
+        if direct is not None:
+            return direct
+        for nested in value.values():
+            found = _deep_get(nested, *keys, default=None)
+            if found is not None:
+                return found
+    elif isinstance(value, (list, tuple)):
+        for nested in value:
+            found = _deep_get(nested, *keys, default=None)
+            if found is not None:
+                return found
+    return default
+
+
+def _structure_summary(value: Any, *, max_depth: int = 5, max_paths: int = 48) -> str:
+    """Return response field paths and value types, never response values."""
+    paths: list[str] = []
+
+    def visit(current: Any, path: str, depth: int) -> None:
+        if len(paths) >= max_paths:
+            return
+        if depth >= max_depth:
+            paths.append(f"{path or '$'}:<max-depth>")
+            return
+        if isinstance(current, dict):
+            if not current:
+                paths.append(f"{path or '$'}:object")
+                return
+            for key, nested in current.items():
+                child = f"{path}.{key}" if path else str(key)
+                visit(nested, child, depth + 1)
+            return
+        if isinstance(current, list):
+            child = f"{path}[]" if path else "[]"
+            if current:
+                visit(current[0], child, depth + 1)
+            else:
+                paths.append(f"{child}:array")
+            return
+        paths.append(f"{path or '$'}:{type(current).__name__}")
+
+    visit(value, "", 0)
+    if len(paths) >= max_paths:
+        paths.append("...")
+    return ", ".join(paths)
+
+
 def _response_code(value: dict[str, Any]) -> Any:
     return _get(value, "statusCode", "code", "resultCode", default=None)
 
 
 def _is_success(value: dict[str, Any]) -> bool:
     code = _response_code(value)
-    if code is None:
-        return bool(value)
-    return code in (0, "0", 200, "200", "SUCCESS", "success")
+    if code is not None:
+        return code in (0, "0", 200, "200", "SUCCESS", "success")
+    flag = _get(value, "success", "successful", "isSuccess", default=None)
+    if isinstance(flag, bool):
+        return flag
+    if isinstance(flag, (int, float)):
+        return bool(flag)
+    if isinstance(flag, str):
+        normalized = flag.strip().lower()
+        if normalized in ("true", "1", "success", "ok"):
+            return True
+        if normalized in ("false", "0", "failed", "failure", "error"):
+            return False
+    status = _get(value, "status", default=None)
+    if isinstance(status, str):
+        normalized = status.strip().lower()
+        if normalized in ("success", "successful", "ok"):
+            return True
+        if normalized in ("failed", "failure", "error"):
+            return False
+    return bool(value)
 
 
 def _error_message(value: dict[str, Any], default: str) -> str:
@@ -124,6 +193,12 @@ def _as_int(value: Any) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "y")
+    return bool(value)
 
 
 class CtYunApi:
@@ -303,17 +378,25 @@ class CtYunApi:
                 _error_message(value, "登录失败，请重新获取验证码"),
                 code=_response_code(value),
             )
-        data = _first_dict(value)
         info = LoginInfo(
-            user_account=str(_get(data, "userAccount", "user_account", default=phone)),
-            bonded_device=bool(_get(data, "bondedDevice", "bonded_device", default=False)),
-            secret_key=str(_get(data, "secretKey", "secret_key")),
-            user_id=_as_int(_get(data, "userId", "user_id", default=0)),
-            tenant_id=_as_int(_get(data, "tenantId", "tenant_id", default=0)),
-            user_name=str(_get(data, "userName", "user_name")),
+            user_account=str(
+                _deep_get(value, "userAccount", "user_account", default=phone)
+            ),
+            bonded_device=_as_bool(
+                _deep_get(value, "bondedDevice", "bonded_device", default=False)
+            ),
+            secret_key=str(_deep_get(value, "secretKey", "secret_key")),
+            user_id=_as_int(_deep_get(value, "userId", "user_id", default=0)),
+            tenant_id=_as_int(
+                _deep_get(value, "tenantId", "tenant_id", default=0)
+            ),
+            user_name=str(_deep_get(value, "userName", "user_name")),
         )
         if not info.usable:
-            raise ApiError("登录响应缺少 userId、tenantId 或 secretKey")
+            raise ApiError(
+                "登录响应缺少 userId、tenantId 或 secretKey；响应结构："
+                + _structure_summary(value)
+            )
         self.login_info = info
         return info
 

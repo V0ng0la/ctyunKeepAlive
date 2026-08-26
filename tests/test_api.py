@@ -13,7 +13,13 @@ from ctyun_keepalive.api import (
     login_password_fields,
     signature_preimage,
 )
-from ctyun_keepalive.models import ChallengeData, Desktop, LoginInfo
+from ctyun_keepalive.models import (
+    ApiError,
+    AuthenticationRequired,
+    ChallengeData,
+    Desktop,
+    LoginInfo,
+)
 
 
 def test_login_password_fields_matches_reference_vector() -> None:
@@ -86,6 +92,92 @@ async def test_login_request_and_response_parsing() -> None:
     ]
     assert result.secret_key == "SESSION-SECRET"
     assert result.bonded_device is True
+
+
+@pytest.mark.asyncio
+async def test_login_parses_fields_from_multiple_nested_wrappers() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "data": {
+                    "authData": {"secretKey": "NESTED-SECRET"},
+                    "userInfo": {
+                        "userId": 303,
+                        "tenantId": 404,
+                        "userName": "Nested Tester",
+                    },
+                    "deviceInfo": {"bondedDevice": True},
+                },
+            },
+        )
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        result = await api.login(
+            "18800000000",
+            "DUMMY-PASSWORD",
+            ChallengeData("CID", "CCODE"),
+            "ABCD",
+        )
+    finally:
+        await api.close()
+    assert result.secret_key == "NESTED-SECRET"
+    assert result.user_id == 303
+    assert result.tenant_id == 404
+    assert result.bonded_device is True
+
+
+@pytest.mark.asyncio
+async def test_login_respects_false_success_flag_without_code() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"success": False, "message": "图形验证码错误"},
+        )
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(AuthenticationRequired, match="图形验证码错误"):
+            await api.login(
+                "18800000000",
+                "DUMMY-PASSWORD",
+                ChallengeData("CID", "CCODE"),
+                "ABCD",
+            )
+    finally:
+        await api.close()
+
+
+@pytest.mark.asyncio
+async def test_login_structure_diagnostic_does_not_include_values() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"code": 0, "data": {"secretKey": "MUST-NOT-LEAK"}},
+        )
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(ApiError) as captured:
+            await api.login(
+                "18800000000",
+                "DUMMY-PASSWORD",
+                ChallengeData("CID", "CCODE"),
+                "ABCD",
+            )
+    finally:
+        await api.close()
+    message = str(captured.value)
+    assert "MUST-NOT-LEAK" not in message
+    assert "data.secretKey:str" in message
 
 
 @pytest.mark.asyncio
