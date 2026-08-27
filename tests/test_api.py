@@ -184,7 +184,7 @@ async def test_login_returns_intermediate_state_when_sms_verification_is_require
 
 
 @pytest.mark.asyncio
-async def test_sms_captcha_uses_intermediate_login_signature() -> None:
+async def test_bind_captcha_uses_intermediate_login_signature() -> None:
     seen: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -207,7 +207,7 @@ async def test_sms_captcha_uses_intermediate_login_signature() -> None:
         tenant_id=None,
     )
     try:
-        image = await api.fetch_sms_captcha()
+        image = await api.fetch_bind_captcha()
     finally:
         await api.close()
 
@@ -229,6 +229,36 @@ async def test_sms_captcha_uses_intermediate_login_signature() -> None:
 
 
 @pytest.mark.asyncio
+async def test_login_sms_captcha_matches_current_web_client_request() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(
+            200,
+            content=b"\x89PNG\r\n\x1a\nDUMMY",
+            headers={"Content-Type": "image/png"},
+        )
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        image = await api.fetch_login_sms_captcha("18800000000")
+    finally:
+        await api.close()
+
+    assert image.startswith(b"\x89PNG")
+    assert seen["path"] == "/api/auth/client/captcha"
+    params = seen["params"]
+    assert params["width"] == "200"
+    assert params["height"] == "80"
+    assert params["userInfo"] == "18800000000"
+    assert params["mode"] == "auto"
+
+
+@pytest.mark.asyncio
 async def test_captcha_json_error_is_not_saved_as_an_image() -> None:
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -241,10 +271,76 @@ async def test_captcha_json_error_is_not_saved_as_an_image() -> None:
     api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
         with pytest.raises(ApiError, match="请求参数不正确") as captured:
-            await api.fetch_sms_captcha()
+            await api.fetch_bind_captcha()
     finally:
         await api.close()
     assert captured.value.code == 40050
+
+
+@pytest.mark.asyncio
+async def test_login_sms_uses_login_endpoint_and_refreshes_challenge() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("sendLoginSmsCode"):
+            return httpx.Response(200, json={"code": 0})
+        if request.url.path.endswith("genChallengeData"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {"challengeId": "NEW-CID", "challengeCode": "NEW-CCODE"},
+                },
+            )
+        if request.url.path.endswith("/login"):
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "userAccount": "18800000000",
+                        "bondedDevice": True,
+                        "needSmsValidate": False,
+                        "secretKey": "SESSION-SECRET",
+                        "userId": 101,
+                        "tenantId": 202,
+                    },
+                },
+            )
+        raise AssertionError(f"unexpected request: {request.url}")
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    api.login_info = LoginInfo(
+        user_account="18800000000",
+        bonded_device=True,
+        need_sms_validate=True,
+        user_id=None,
+        tenant_id=None,
+        secret_key=None,
+    )
+    try:
+        await api.request_login_sms_code("18800000000", "WXYZ")
+        result = await api.verify_login_sms_code(
+            "18800000000", "DUMMY-PASSWORD", "123456"
+        )
+    finally:
+        await api.close()
+
+    assert [request.url.path for request in requests] == [
+        "/api/auth/client/validateCode/sendLoginSmsCode",
+        "/api/auth/client/genChallengeData",
+        "/api/auth/client/login",
+    ]
+    assert requests[0].url.params["mobilePhone"] == "18800000000"
+    assert requests[0].url.params["captchaCode"] == "WXYZ"
+    login_form = parse_qs(requests[2].content.decode(), keep_blank_values=True)
+    assert login_form["challengeId"] == ["NEW-CID"]
+    assert login_form["captchaCode"] == [""]
+    assert login_form["smsCode"] == ["123456"]
+    assert result.usable is True
 
 
 @pytest.mark.asyncio

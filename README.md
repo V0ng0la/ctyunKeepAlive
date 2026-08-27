@@ -32,8 +32,9 @@ sudo -u ctyunkeepalive /opt/ctyun-keepalive/venv/bin/ctyun-keepalive auth
 /var/lib/ctyun-keepalive/captcha-sms.png
 ```
 
-可通过 `scp` 复制图片后在 SSH 终端输入验证码。设备需要绑定时，命令还会请求短信
-验证码；短信验证成功后会自动要求输入一张新的登录图片验证码，以取得完整会话。
+可通过 `scp` 复制图片后在 SSH 终端输入验证码。命令会区分登录短信二次验证和新设备
+绑定：登录二次验证会在收到短信后直接完成登录；只有新设备绑定成功后，才会再要求
+输入一张新的登录图片验证码，以取得完整会话。
 认证结果、Cookie、签名密钥和稳定 `deviceCode` 以 0600 权限保存在
 `/var/lib/ctyun-keepalive/`，不要上传或分享。
 

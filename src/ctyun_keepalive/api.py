@@ -15,6 +15,7 @@ from .constants import (
     CLIENT_VERSION,
     CONNECT_PATH,
     DESKTOP_LIST_PATH,
+    DEVICE_SMS_CODE_PATH,
     DEVICE_INFO,
     DEVICE_MODEL,
     DEVICE_NAME,
@@ -22,8 +23,8 @@ from .constants import (
     GEN_CHALLENGE_PATH,
     LOGIN_CAPTCHA_PATH,
     LOGIN_PATH,
+    LOGIN_SMS_CODE_PATH,
     SMS_CAPTCHA_PATH,
-    SMS_CODE_PATH,
     WEB_ORIGIN,
 )
 from .models import (
@@ -375,12 +376,25 @@ class CtYunApi:
             },
         )
 
-    async def fetch_sms_captcha(self) -> bytes:
+    async def fetch_login_sms_captcha(self, phone: str) -> bytes:
+        # The password-login second factor uses the ordinary login captcha.
+        return await self._get_bytes(
+            LOGIN_CAPTCHA_PATH,
+            params={
+                "width": "200",
+                "height": "80",
+                "userInfo": phone,
+                "mode": "auto",
+                "_t": str(int(time.time() * 1000)),
+            },
+        )
+
+    async def fetch_bind_captcha(self) -> bytes:
         return await self._get_bytes(
             SMS_CAPTCHA_PATH,
             params={
-                "width": "120",
-                "height": "40",
+                "width": "200",
+                "height": "80",
                 "_t": str(int(time.time() * 1000)),
             },
         )
@@ -391,6 +405,8 @@ class CtYunApi:
         password: str,
         challenge: ChallengeData,
         captcha_code: str,
+        *,
+        sms_code: str | None = None,
     ) -> LoginInfo:
         password_field, sha256_password = login_password_fields(
             password, challenge.challenge_code
@@ -400,9 +416,11 @@ class CtYunApi:
             "password": password_field,
             "sha256Password": sha256_password,
             "challengeId": challenge.challenge_id,
-            "captchaCode": captcha_code,
+            "captchaCode": "" if sms_code else captcha_code,
             **self._device_collection(),
         }
+        if sms_code:
+            form["smsCode"] = sms_code
         value = await self._request_json("POST", LOGIN_PATH, data=form)
         if not _is_success(value):
             raise AuthenticationRequired(
@@ -425,6 +443,14 @@ class CtYunApi:
                     default=False,
                 )
             ),
+            two_fa_validate_type=_as_int(
+                _deep_get(
+                    value,
+                    "twoFaValidateType",
+                    "two_fa_validate_type",
+                    default=0,
+                )
+            ),
             secret_key=None if secret_key is None else str(secret_key),
             user_id=_as_optional_int(
                 _deep_get(value, "userId", "user_id", default=None)
@@ -442,15 +468,41 @@ class CtYunApi:
         self.login_info = info
         return info
 
-    async def request_sms_code(self, phone: str, captcha_code: str) -> None:
+    async def request_login_sms_code(self, phone: str, captcha_code: str) -> None:
         value = await self._request_json(
             "GET",
-            SMS_CODE_PATH,
+            LOGIN_SMS_CODE_PATH,
             params={"mobilePhone": phone, "captchaCode": captcha_code},
         )
         if not _is_success(value):
             raise AuthenticationRequired(
                 _error_message(value, "短信验证码发送失败"), code=_response_code(value)
+            )
+
+    async def verify_login_sms_code(
+        self, phone: str, password: str, sms_code: str
+    ) -> LoginInfo:
+        # The official web client refreshes the challenge before the second
+        # login request and submits smsCode without another image captcha.
+        challenge = await self.gen_challenge()
+        return await self.login(
+            phone,
+            password,
+            challenge,
+            "",
+            sms_code=sms_code,
+        )
+
+    async def request_device_sms_code(self, phone: str, captcha_code: str) -> None:
+        value = await self._request_json(
+            "GET",
+            DEVICE_SMS_CODE_PATH,
+            params={"mobilePhone": phone, "captchaCode": captcha_code},
+        )
+        if not _is_success(value):
+            raise AuthenticationRequired(
+                _error_message(value, "设备绑定短信发送失败"),
+                code=_response_code(value),
             )
 
     async def bind_device(self, verification_code: str) -> None:

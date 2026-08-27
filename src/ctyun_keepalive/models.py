@@ -38,6 +38,7 @@ class LoginInfo:
     user_account: str = ""
     bonded_device: bool = False
     need_sms_validate: bool = False
+    two_fa_validate_type: int = 0
     secret_key: str | None = ""
     user_id: int | None = 0
     tenant_id: int | None = 0
@@ -50,6 +51,10 @@ class LoginInfo:
     @property
     def verification_required(self) -> bool:
         return self.need_sms_validate or not self.bonded_device
+
+    @property
+    def needs_email_validate(self) -> bool:
+        return self.need_sms_validate and self.two_fa_validate_type == 4
 
 
 @dataclass(slots=True)

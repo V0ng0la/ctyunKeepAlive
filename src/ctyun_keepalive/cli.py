@@ -31,7 +31,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-dir", type=Path, default=defaults.run_dir)
     parser.add_argument("--verbose", action="store_true")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser("auth", help="交互式图片验证码和短信绑定")
+    subparsers.add_parser("auth", help="交互式图片验证码、二次验证和设备绑定")
     subparsers.add_parser("run", help="运行保活守护进程")
     subparsers.add_parser("status", help="显示脱敏运行状态")
     probe = subparsers.add_parser("probe", help="执行一次连接诊断")
@@ -93,21 +93,47 @@ async def _authenticate(config: AppConfig, credentials: Credentials, store: Stat
 
         login_info = await login_with_captcha()
 
-        if login_info.verification_required:
-            sms_image = await api.fetch_sms_captcha()
+        async def prompt_sms_captcha(*, for_device_binding: bool) -> str:
+            if for_device_binding:
+                sms_image = await api.fetch_bind_captcha()
+                label = "设备绑定短信发送"
+            else:
+                sms_image = await api.fetch_login_sms_captcha(credentials.phone)
+                label = "登录短信验证"
             sms_captcha_path = store.state_dir / "captcha-sms.png"
             _write_private_bytes(sms_captcha_path, sms_image)
-            print(f"短信发送验证码图片已保存到：{sms_captcha_path}")
-            sms_captcha = input("请输入短信发送图片验证码：").strip()
+            print(f"{label}图片验证码已保存到：{sms_captcha_path}")
+            sms_captcha = input(f"请输入{label}图片验证码：").strip()
             if not sms_captcha:
                 raise AuthenticationRequired("未输入短信发送图片验证码")
-            await api.request_sms_code(credentials.phone, sms_captcha)
+            return sms_captcha
+
+        if not login_info.bonded_device:
+            sms_captcha = await prompt_sms_captcha(for_device_binding=True)
+            await api.request_device_sms_code(credentials.phone, sms_captcha)
             verification_code = input("请输入手机收到的短信验证码：").strip()
             if not verification_code:
                 raise AuthenticationRequired("未输入短信验证码")
             await api.bind_device(verification_code)
-            print("短信验证成功，需要使用新的图片验证码完成登录。")
+            print("设备绑定成功，需要使用新的图片验证码完成登录。")
             login_info = await login_with_captcha("二次登录")
+
+        if login_info.need_sms_validate:
+            if login_info.needs_email_validate:
+                raise AuthenticationRequired(
+                    "账号要求邮箱二次验证（twoFaValidateType=4），当前版本尚未支持；"
+                    "请先在天翼云电脑官方客户端完成认证"
+                )
+            sms_captcha = await prompt_sms_captcha(for_device_binding=False)
+            await api.request_login_sms_code(credentials.phone, sms_captcha)
+            verification_code = input("请输入手机收到的登录短信验证码：").strip()
+            if not verification_code:
+                raise AuthenticationRequired("未输入登录短信验证码")
+            login_info = await api.verify_login_sms_code(
+                credentials.phone,
+                credentials.password,
+                verification_code,
+            )
 
         if not login_info.usable:
             raise AuthenticationRequired("验证后仍未获得完整登录会话，请重新运行 auth")
