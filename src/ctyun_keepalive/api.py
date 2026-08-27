@@ -50,10 +50,10 @@ def login_password_fields(password: str, challenge_code: str) -> tuple[str, str]
 def signature_preimage(
     *,
     timestamp: str,
-    tenant_id: int,
+    tenant_id: int | None,
     request_id: str,
-    user_id: int,
-    secret_key: str,
+    user_id: int | None,
+    secret_key: str | None,
 ) -> str:
     return (
         DEVICE_TYPE
@@ -62,7 +62,7 @@ def signature_preimage(
         + request_id
         + str(user_id)
         + CLIENT_VERSION
-        + secret_key
+        + str(secret_key)
     )
 
 
@@ -195,6 +195,15 @@ def _as_int(value: Any) -> int:
         return 0
 
 
+def _as_optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _as_bool(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in ("true", "1", "yes", "y")
@@ -277,7 +286,7 @@ class CtYunApi:
         }
 
     def _signed_headers(self) -> dict[str, str]:
-        if not self.login_info or not self.login_info.usable:
+        if not self.login_info:
             return {}
         return build_signature_headers(self.login_info)
 
@@ -310,11 +319,33 @@ class CtYunApi:
 
     async def _get_bytes(self, path: str, *, params: dict[str, Any]) -> bytes:
         try:
-            response = await self.client.get(self._url(path), params=params)
+            response = await self.client.get(
+                self._url(path),
+                params=params,
+                headers=self._signed_headers(),
+            )
             response.raise_for_status()
-            return response.content
         except httpx.HTTPError as exc:
             raise ApiError(f"获取验证码失败：{type(exc).__name__}") from exc
+        content = response.content
+        stripped = content.lstrip()
+        if stripped.startswith((b"{", b"[")):
+            try:
+                value = response.json()
+            except ValueError:
+                value = {}
+            if isinstance(value, dict):
+                raise ApiError(
+                    _error_message(value, "验证码接口返回错误"),
+                    code=_response_code(value),
+                )
+        content_type = response.headers.get("content-type", "").lower()
+        image_magic = content.startswith(
+            (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM")
+        ) or (content.startswith(b"RIFF") and content[8:12] == b"WEBP")
+        if not content or ("image/" not in content_type and not image_magic):
+            raise ApiError("验证码接口返回的不是有效图片")
+        return content
 
     async def gen_challenge(self) -> ChallengeData:
         value = await self._request_json(
@@ -378,6 +409,7 @@ class CtYunApi:
                 _error_message(value, "登录失败，请重新获取验证码"),
                 code=_response_code(value),
             )
+        secret_key = _deep_get(value, "secretKey", "secret_key", default=None)
         info = LoginInfo(
             user_account=str(
                 _deep_get(value, "userAccount", "user_account", default=phone)
@@ -393,10 +425,12 @@ class CtYunApi:
                     default=False,
                 )
             ),
-            secret_key=str(_deep_get(value, "secretKey", "secret_key")),
-            user_id=_as_int(_deep_get(value, "userId", "user_id", default=0)),
-            tenant_id=_as_int(
-                _deep_get(value, "tenantId", "tenant_id", default=0)
+            secret_key=None if secret_key is None else str(secret_key),
+            user_id=_as_optional_int(
+                _deep_get(value, "userId", "user_id", default=None)
+            ),
+            tenant_id=_as_optional_int(
+                _deep_get(value, "tenantId", "tenant_id", default=None)
             ),
             user_name=str(_deep_get(value, "userName", "user_name")),
         )

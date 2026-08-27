@@ -38,9 +38,9 @@ class LoginInfo:
     user_account: str = ""
     bonded_device: bool = False
     need_sms_validate: bool = False
-    secret_key: str = ""
-    user_id: int = 0
-    tenant_id: int = 0
+    secret_key: str | None = ""
+    user_id: int | None = 0
+    tenant_id: int | None = 0
     user_name: str = ""
 
     @property

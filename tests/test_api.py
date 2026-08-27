@@ -40,6 +40,18 @@ def test_signature_matches_reference_vector() -> None:
     }
 
 
+def test_intermediate_signature_matches_windows_reference_vector() -> None:
+    login = LoginInfo(secret_key=None, user_id=None, tenant_id=None)
+    headers = build_signature_headers(login, now_ms=1_787_794_456_813)
+    assert headers == {
+        "ctg-userid": "None",
+        "ctg-tenantid": "None",
+        "ctg-timestamp": "1787794456813",
+        "ctg-requestid": "1787794456813",
+        "ctg-signaturestr": "f315c4175753e82fc070299572eb781b",
+    }
+
+
 def test_signature_does_not_depend_on_http_body_or_url() -> None:
     raw = signature_preimage(
         timestamp="1700000000000",
@@ -165,7 +177,74 @@ async def test_login_returns_intermediate_state_when_sms_verification_is_require
     assert result.usable is False
     assert result.verification_required is True
     assert result.need_sms_validate is True
+    assert result.user_id is None
+    assert result.tenant_id is None
+    assert result.secret_key is None
     assert api.login_info is result
+
+
+@pytest.mark.asyncio
+async def test_sms_captcha_uses_intermediate_login_signature() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(dict(request.headers))
+        return httpx.Response(
+            200,
+            content=b"\x89PNG\r\n\x1a\nDUMMY",
+            headers={"Content-Type": "image/png"},
+        )
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    api.login_info = LoginInfo(
+        user_account="18800000000",
+        bonded_device=False,
+        need_sms_validate=True,
+        secret_key=None,
+        user_id=None,
+        tenant_id=None,
+    )
+    try:
+        image = await api.fetch_sms_captcha()
+    finally:
+        await api.close()
+
+    assert image.startswith(b"\x89PNG")
+    assert seen["ctg-userid"] == "None"
+    assert seen["ctg-tenantid"] == "None"
+    timestamp = seen["ctg-timestamp"]
+    request_id = seen["ctg-requestid"]
+    expected = hashlib.md5(
+        signature_preimage(
+            timestamp=timestamp,
+            tenant_id=None,
+            request_id=request_id,
+            user_id=None,
+            secret_key=None,
+        ).encode()
+    ).hexdigest()
+    assert seen["ctg-signaturestr"] == expected
+
+
+@pytest.mark.asyncio
+async def test_captcha_json_error_is_not_saved_as_an_image() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"code": 40050, "msg": "请求参数不正确", "level": 1},
+        )
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(ApiError, match="请求参数不正确") as captured:
+            await api.fetch_sms_captcha()
+    finally:
+        await api.close()
+    assert captured.value.code == 40050
 
 
 @pytest.mark.asyncio
