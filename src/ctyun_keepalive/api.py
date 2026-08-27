@@ -385,6 +385,14 @@ class CtYunApi:
             bonded_device=_as_bool(
                 _deep_get(value, "bondedDevice", "bonded_device", default=False)
             ),
+            need_sms_validate=_as_bool(
+                _deep_get(
+                    value,
+                    "needSmsValidate",
+                    "need_sms_validate",
+                    default=False,
+                )
+            ),
             secret_key=str(_deep_get(value, "secretKey", "secret_key")),
             user_id=_as_int(_deep_get(value, "userId", "user_id", default=0)),
             tenant_id=_as_int(
@@ -392,7 +400,7 @@ class CtYunApi:
             ),
             user_name=str(_deep_get(value, "userName", "user_name")),
         )
-        if not info.usable:
+        if not info.usable and not info.verification_required:
             raise ApiError(
                 "登录响应缺少 userId、tenantId 或 secretKey；响应结构："
                 + _structure_summary(value)

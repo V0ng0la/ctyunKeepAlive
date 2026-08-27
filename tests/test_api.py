@@ -132,6 +132,43 @@ async def test_login_parses_fields_from_multiple_nested_wrappers() -> None:
 
 
 @pytest.mark.asyncio
+async def test_login_returns_intermediate_state_when_sms_verification_is_required() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {
+                    "userAccount": "18800000000",
+                    "userId": None,
+                    "tenantId": None,
+                    "secretKey": None,
+                    "bondedDevice": False,
+                    "needSmsValidate": True,
+                    "token": "INTERMEDIATE-TOKEN",
+                },
+            },
+        )
+
+    api = CtYunApi("DEVICE", "https://example.test")
+    await api.client.aclose()
+    api.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        result = await api.login(
+            "18800000000",
+            "DUMMY-PASSWORD",
+            ChallengeData("CID", "CCODE"),
+            "ABCD",
+        )
+    finally:
+        await api.close()
+    assert result.usable is False
+    assert result.verification_required is True
+    assert result.need_sms_validate is True
+    assert api.login_info is result
+
+
+@pytest.mark.asyncio
 async def test_login_respects_false_success_flag_without_code() -> None:
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -159,7 +196,14 @@ async def test_login_structure_diagnostic_does_not_include_values() -> None:
     def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
-            json={"code": 0, "data": {"secretKey": "MUST-NOT-LEAK"}},
+            json={
+                "code": 0,
+                "data": {
+                    "secretKey": "MUST-NOT-LEAK",
+                    "bondedDevice": True,
+                    "needSmsValidate": False,
+                },
+            },
         )
 
     api = CtYunApi("DEVICE", "https://example.test")

@@ -37,6 +37,7 @@ class ChallengeData:
 class LoginInfo:
     user_account: str = ""
     bonded_device: bool = False
+    need_sms_validate: bool = False
     secret_key: str = ""
     user_id: int = 0
     tenant_id: int = 0
@@ -45,6 +46,10 @@ class LoginInfo:
     @property
     def usable(self) -> bool:
         return bool(self.secret_key and self.user_id and self.tenant_id)
+
+    @property
+    def verification_required(self) -> bool:
+        return self.need_sms_validate or not self.bonded_device
 
 
 @dataclass(slots=True)

@@ -33,7 +33,8 @@ sudo -u ctyunkeepalive /opt/ctyun-keepalive/venv/bin/ctyun-keepalive auth
 ```
 
 可通过 `scp` 复制图片后在 SSH 终端输入验证码。设备需要绑定时，命令还会请求短信
-验证码。认证结果、Cookie、签名密钥和稳定 `deviceCode` 以 0600 权限保存在
+验证码；短信验证成功后会自动要求输入一张新的登录图片验证码，以取得完整会话。
+认证结果、Cookie、签名密钥和稳定 `deviceCode` 以 0600 权限保存在
 `/var/lib/ctyun-keepalive/`，不要上传或分享。
 
 ## 诊断与启动

@@ -64,30 +64,36 @@ async def _authenticate(config: AppConfig, credentials: Credentials, store: Stat
     async with CtYunApi(
         device_code, config.api_base_url, config.request_timeout_seconds
     ) as api:
-        login_info = None
-        for attempt in range(1, 4):
-            challenge = await api.gen_challenge()
-            image = await api.fetch_login_captcha(credentials.phone)
-            captcha_path = store.state_dir / "captcha-login.png"
-            _write_private_bytes(captcha_path, image)
-            print(f"登录验证码已保存到：{captcha_path}")
-            captcha_code = input(f"请输入图片验证码（第 {attempt}/3 次）：").strip()
-            if not captcha_code:
-                continue
-            try:
-                login_info = await api.login(
-                    credentials.phone,
-                    credentials.password,
-                    challenge,
-                    captcha_code,
-                )
-                break
-            except AuthenticationRequired as exc:
-                print(f"登录未通过：{exc}", file=sys.stderr)
-        if login_info is None:
-            raise AuthenticationRequired("三次图片验证码登录均未通过")
+        async def login_with_captcha(stage: str = "登录"):
+            login_result = None
+            for attempt in range(1, 4):
+                challenge = await api.gen_challenge()
+                image = await api.fetch_login_captcha(credentials.phone)
+                captcha_path = store.state_dir / "captcha-login.png"
+                _write_private_bytes(captcha_path, image)
+                print(f"{stage}验证码已保存到：{captcha_path}")
+                captcha_code = input(
+                    f"请输入图片验证码（第 {attempt}/3 次）："
+                ).strip()
+                if not captcha_code:
+                    continue
+                try:
+                    login_result = await api.login(
+                        credentials.phone,
+                        credentials.password,
+                        challenge,
+                        captcha_code,
+                    )
+                    break
+                except AuthenticationRequired as exc:
+                    print(f"登录未通过：{exc}", file=sys.stderr)
+            if login_result is None:
+                raise AuthenticationRequired("三次图片验证码登录均未通过")
+            return login_result
 
-        if not login_info.bonded_device:
+        login_info = await login_with_captcha()
+
+        if login_info.verification_required:
             sms_image = await api.fetch_sms_captcha()
             sms_captcha_path = store.state_dir / "captcha-sms.png"
             _write_private_bytes(sms_captcha_path, sms_image)
@@ -100,6 +106,11 @@ async def _authenticate(config: AppConfig, credentials: Credentials, store: Stat
             if not verification_code:
                 raise AuthenticationRequired("未输入短信验证码")
             await api.bind_device(verification_code)
+            print("短信验证成功，需要使用新的图片验证码完成登录。")
+            login_info = await login_with_captcha("二次登录")
+
+        if not login_info.usable:
+            raise AuthenticationRequired("验证后仍未获得完整登录会话，请重新运行 auth")
 
         store.save_session(api.export_session())
         print("认证成功，会话已经安全保存。请重启 ctyun-keepalive 服务。")
